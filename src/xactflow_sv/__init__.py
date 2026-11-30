@@ -1,4 +1,4 @@
-__version__ = "0.3.0"
+__version__ = "0.4.0"
 
 import json
 from pathlib import Path
@@ -104,9 +104,13 @@ class SVImporter(Importer):
     "registerFile". "define" (preprocessor symbols), "include" (`include
     search directories, resolved relative to the CWD), and "module" (the module to import,
     required when the file declares more than one).
+
+    import_() writes no file. The CLI, `xactflow sv SOURCE`, writes the component XML through
+    xactflow-component's "component" exporter, into --output, unless --no-xml is given.
     """
 
     name = "sv"
+    default_exporters = ("component",)
 
     def import_(self, source_path: Path, library: Library, **options: object) -> None:
         metadata, base_dir, where = _read_metadata(options)

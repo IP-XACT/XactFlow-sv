@@ -4,6 +4,7 @@ import ipxact
 import pytest
 
 from xactflow import Library, evaluate, parameter_resolver
+from xactflow.cli import main
 from xactflow_sv import SVImporter
 from xactflow_sv.component_builder import _build_port
 
@@ -335,3 +336,39 @@ def test_missing_metadata_and_vlnv_options_raises():
 def test_vlnv_option_of_wrong_type_raises():
     with pytest.raises(ValueError, match="option 'vlnv_version' must be a string, got: 2"):
         _import(FIXTURES / "adder" / "adder.sv", vlnv_vendor="Vendor", vlnv_library="Library", vlnv_version=2)
+
+
+def test_cli_writes_component_xml_by_default(tmp_path):
+    exit_code = main(
+        [
+            "sv",
+            str(FIXTURES / "adder" / "adder.sv"),
+            "--option",
+            f"metadata={FIXTURES / 'adder' / 'adder_ipxact.json'}",
+            "--output",
+            str(tmp_path),
+        ]
+    )
+
+    assert exit_code == 0
+    assert [path.name for path in tmp_path.iterdir()] == ["Vendor_Library_adder_1.0.xml"]
+    assert ipxact.parse_file(tmp_path / "Vendor_Library_adder_1.0.xml") == _import(
+        FIXTURES / "adder" / "adder.sv", metadata=str(FIXTURES / "adder" / "adder_ipxact.json")
+    )
+
+
+def test_cli_no_xml_writes_nothing(tmp_path):
+    exit_code = main(
+        [
+            "sv",
+            str(FIXTURES / "adder" / "adder.sv"),
+            "--option",
+            f"metadata={FIXTURES / 'adder' / 'adder_ipxact.json'}",
+            "--output",
+            str(tmp_path),
+            "--no-xml",
+        ]
+    )
+
+    assert exit_code == 0
+    assert list(tmp_path.iterdir()) == []

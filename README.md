@@ -8,8 +8,9 @@ module plus a JSON metadata file (and, optionally, a SystemRDL register map) and
 
 `ipxact-compiler` parses IP-XACT and hands back Python objects; XactFlow's `Importer` interface
 is for the other direction, reading some non-IP-XACT source and adding that object model to a
-`Library`. This package is one such importer: it does not write XML itself, turning the
-resulting `Component` into a file is a separate exporter's job (see
+`Library`. This package is one such importer: `import_()` does not write XML itself, turning
+the resulting `Component` into a file is a separate exporter's job, which the XactFlow CLI runs
+by default (see
 [`xactflow-component`](https://github.com/IP-XACT/XactFlow-component)).
 
 The SystemVerilog parsing and metadata-driven design was informed by
@@ -24,31 +25,39 @@ than a fork of it, and its scope, dependencies, and error handling are its own.
 pip install xactflow-sv
 ```
 
-For local development, `requirements-dev.txt` overrides `ipxact-compiler` and `xactflow` to
-local installations. It can be modified to adapt the paths or to keep either version on PyPI.
+For local development, `requirements-dev.txt` overrides `ipxact-compiler`, `xactflow` and
+`xactflow-component` to local installations. It can be modified to adapt the paths or to keep
+any of them on PyPI.
 
 ```bash
 pip install -r requirements-dev.txt -e .
 ```
 
 Requires Python >= 3.9. Runtime dependencies beyond `ipxact-compiler`/`xactflow`:
-[`pyslang`](https://pypi.org/project/pyslang/) for SystemVerilog parsing, and
-[`systemrdl-compiler`](https://pypi.org/project/systemrdl-compiler/) for register maps.
+[`xactflow-component`](https://github.com/IP-XACT/XactFlow-component), which the CLI uses to
+write the component XML, [`pyslang`](https://pypi.org/project/pyslang/) for SystemVerilog
+parsing, and [`systemrdl-compiler`](https://pypi.org/project/systemrdl-compiler/) for register
+maps.
 
 ## Usage
 
 An importer's job stops at adding an `ipxact.Component` to a XactFlow `Library`, as a target
-(`target=True`); it does not write anything out on its own, so getting an actual IP-XACT XML
-file also needs an exporter, like
-[`xactflow-component`](https://github.com/IP-XACT/XactFlow-component). Once both are installed,
-the importer registers itself under the `xactflow.importers` entry point group as `sv`, so
-it can run as one XactFlow CLI command, `--then` handing the same library straight to the
-exporter in the same process:
+(`target=True`); `import_()` does not write anything out on its own. The importer registers
+itself under the `xactflow.importers` entry point group as `sv`, and names
+[`xactflow-component`](https://github.com/IP-XACT/XactFlow-component)'s `component` exporter
+as its default exporter, so the XactFlow CLI hands the same library straight to it, in the
+same process, and writes the component XML:
 
 ```bash
-xactflow sv my_module.sv --option metadata=my_module_ipxact.json --then component --output out/
+xactflow sv my_module.sv --option metadata=my_module_ipxact.json --output out/
 # writes out/<vendor>_<library>_<name>_<version>.xml
 ```
+
+- `--output DIR`: the directory the component XML is written to, the current directory by
+  default.
+- `--no-xml`: import only, write no file, e.g. to check that a module and its metadata
+  import cleanly. `--then EXPORTER` still runs another exporter on the library, into
+  `--output`.
 
 `--lib DIR` adds the IP-XACT files under `DIR` to the library, e.g. the bus definitions the
 component refers to. The component is regenerated from its source, so it replaces a document of
