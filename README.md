@@ -111,7 +111,11 @@ IP-XACT's own expression model treats them.
     file and in the files given with the [`package` option](#options). One that cannot be
     found gives a warning naming the port and its type, and the port is written unpacked:
     two packed structured ports are always compatible (SCR 6.50), so guessing packed would
-    hide a type mismatch, while unpacked ones need the same type name;
+    hide a type mismatch, while unpacked ones need the same type name. The fields of a
+    resolved typedef are its `subPorts`, nested structs and unions included, each with the
+    port's direction (SCR 6.28) and the elaborated widths (`logic [W-1:0]` gives `[7:0]` for
+    `W = 8`). An anonymous struct or union field gets its SV text as `typeName`, e.g.
+    `struct packed{logic x;}`, as `typeName` is mandatory in the schema;
   - a port typed by an enum or vector typedef is a `wire` port of the typedef's width, e.g.
     `[1:0]` for a 2-bit enum, with the type name in `wireTypeDefs`;
   - an SV `interface` port is a `structured` port of type `interface`, with the interface
@@ -154,7 +158,8 @@ A small JSON file supplies what can't be inferred from the SV source alone:
   mapping of logical bus signal names onto physical SV port names, or an `interfacePort`
   naming a genuine SV `interface`-typed port that already groups its own signals. A `ports`
   value can be a plain port name or a dotted `port.field` reference into a struct-typed port
-  (e.g. `bus_req_i.paddr`). For a `ports` mapping, the abstraction definition is derived by
+  (e.g. `bus_req_i.paddr`), whose fields are checked against the struct when its typedef is
+  resolved. For a `ports` mapping, the abstraction definition is derived by
   convention as `<bus-def-name>_rtl` at the same vendor/library/version as `bus`. Every
   `interface`-typed port in the module must be described this way; there is no fallback guess
   for its bus VLNV or mode.
@@ -230,7 +235,9 @@ library:
   `--option package=build/regs_pkg.sv,include/types_pkg.sv` or `package=["build/regs_pkg.sv", ...]`.
   They are elaborated with the module, to know whether a typedef port is a packed or unpacked
   struct, a union, or an enum or vector, see [Generated component](#generated-component).
-  A package that is `` `include ``d by the `.sv` file needs no `package` option.
+  A package that is `` `include ``d by the `.sv` file needs no `package` option. A package
+  whose types use another package's needs that one given too, or its struct ports are
+  written without `subPorts`, with a warning naming the missing type.
 - `module`: name of the module to import. Required when the file declares more than one
   module.
 
@@ -322,6 +329,11 @@ available from Python, not from the metadata file or the CLI.
 - **A `parameter type` port takes the kind of the parameter's default type**, e.g. a wire
   port of its width for `parameter type T = logic [7:0]`, which an override of `T` does not
   change.
+- **A struct with a field that has no fixed bit width** (`real`, `string`, a dynamic array...)
+  **is written without `subPorts`**, with a warning: they are optional, so the port is still
+  right, only less detailed.
+- **Struct field widths are elaborated numbers**, as a typedef's fields have no IP-XACT
+  parameter to refer to.
 - **Packed dimensions written after a typedef name** (`my_t [3:0] port`) **are kept in the
   type name**, not given as `vectors`, except for an enum or vector typedef, whose width
   includes them.

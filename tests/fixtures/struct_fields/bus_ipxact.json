@@ -1,0 +1,15 @@
+{
+    "vendor": "Vendor",
+    "library": "Library",
+    "version": "1.0",
+    "busInterfaces": {
+        "stream": {
+            "bus": "Vendor:Library:stream:1.0",
+            "mode": "initiator",
+            "ports": {
+                "VALID": "fields_o.beat.valid",
+                "DATA": "fields_o.beat.payload"
+            }
+        }
+    }
+}

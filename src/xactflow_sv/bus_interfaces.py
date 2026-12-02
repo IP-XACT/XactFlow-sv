@@ -153,6 +153,16 @@ def _modes_text() -> str:
     return "/".join(_MODE_MAP)
 
 
+def _missing_field(sub_ports: list[dict], path: list[str]) -> Optional[str]:
+    """The first name of `path` (a field path into a struct port) that is not a field, or None."""
+    for name in path:
+        sub_port = next((s for s in sub_ports if s["name"] == name), None)
+        if sub_port is None:
+            return name
+        sub_ports = sub_port.get("sub_ports", [])
+    return None
+
+
 def validate_bus_interfaces(
     bus_interfaces: dict[str, dict], ports: list[dict], memory_map_names: Optional[list[str]] = None
 ) -> None:
@@ -237,7 +247,7 @@ def validate_bus_interfaces(
                     f"{physical!r}, which is not a physical port name string"
                 )
                 continue
-            port_name = physical.split(".")[0]
+            port_name, *sub_path = physical.split(".")
             port = by_name.get(port_name)
             if port is None:
                 errors.append(
@@ -256,6 +266,14 @@ def validate_bus_interfaces(
                     f"'{physical}', but '{port_name}' is not a struct/typedef-typed port, it "
                     "has no sub-fields to map into"
                 )
+            elif "sub_ports" in port:
+                # The fields are only known when the port's typedef is resolved.
+                missing = _missing_field(port["sub_ports"], sub_path)
+                if missing:
+                    errors.append(
+                        f"busInterface '{iface_name}': logical port '{logical}' maps to "
+                        f"'{physical}', but '{missing}' is not a field of its struct"
+                    )
 
     for port in ports:
         if port["is_interface"] and port["name"] not in referenced_iface_ports:

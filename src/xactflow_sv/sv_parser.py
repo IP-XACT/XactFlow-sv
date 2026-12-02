@@ -14,6 +14,7 @@ to find out, and extract_ports() takes its result.
 from __future__ import annotations
 
 import json
+import re
 import warnings
 from pathlib import Path
 from typing import Optional
@@ -56,10 +57,67 @@ _STRUCT_KINDS = {
 }
 
 
-def _resolved_type(port_type: pyslang.ast.Type) -> dict:
+class _UnsupportedField(Exception):
+    """A struct or union field that cannot be described as a sub-port."""
+
+
+def _range(constant_range: pyslang.ConstantRange) -> tuple[str, str]:
+    return str(constant_range.left), str(constant_range.right)
+
+
+# The scope pyslang appends to the name of an anonymous struct or union, e.g. "pkg.s$3" in
+# "struct packed{logic x;}pkg.s$3".
+_ANONYMOUS_TYPE_SCOPE = re.compile(r"\}[\w.]*\$\d+")
+
+
+def _sub_port(field: pyslang.ast.FieldSymbol) -> dict:
+    """A struct or union field as a sub-port dict with keys: name, kind ("wire", "struct" or
+    "union"), type_name, packed_dims, unpacked_dims, plus packed and sub_ports for a struct or
+    union. type_name is the field's typedef, "" if none, but for a struct or union, which needs
+    a typeName (port.xsd), it is the SV text of an anonymous one, e.g. "struct packed{logic x;}".
+
+    Dimensions are elaborated values, e.g. ("7", "0") for `logic [W-1:0]` with W = 8.
+    """
+    field_type = field.type
+    unpacked_dims = []
+    while field_type.canonicalType.kind == pyslang.ast.SymbolKind.FixedSizeUnpackedArrayType:
+        unpacked_dims.append(_range(field_type.canonicalType.range))
+        field_type = field_type.canonicalType.arrayElementType
+    packed_dims = []
+    base = field_type
+    while base.canonicalType.isPackedArray:
+        packed_dims.append(_range(base.canonicalType.range))
+        base = base.canonicalType.arrayElementType
+
+    type_name = str(field_type) if field_type.isAlias else str(base) if base.isAlias else ""
+    entry = {"name": field.name, "type_name": type_name, "packed_dims": packed_dims, "unpacked_dims": unpacked_dims}
+    canonical = base.canonicalType
+    if canonical.isError:
+        # e.g. a type of another package, whose file was not given. Its name is only in the source.
+        written = str(field.declaredType.typeSyntax).strip()
+        raise _UnsupportedField(
+            f"the type '{written}' of field '{field.name}' cannot be resolved, give the file that "
+            "declares it as a package file ('package' option)"
+        )
+    if canonical.kind in _STRUCT_KINDS:
+        struct_type, packed = _STRUCT_KINDS[canonical.kind]
+        entry.update(kind=struct_type, packed=packed, sub_ports=[_sub_port(f) for f in canonical])
+        entry["type_name"] = type_name or _ANONYMOUS_TYPE_SCOPE.sub("}", str(canonical))
+    elif canonical.isIntegral:
+        # An enum or a built-in integer type has no packed dimension to give its width.
+        if not canonical.isScalar:
+            packed_dims.append((str(canonical.bitWidth - 1), "0"))
+        entry["kind"] = "wire"
+    else:
+        raise _UnsupportedField(f"field '{field.name}' of type '{field.type}' has no fixed bit width")
+    return entry
+
+
+def _resolved_type(port_name: str, port_type: pyslang.ast.Type) -> dict:
     """What `port_type` resolves to, its unpacked dimensions (the port's `arrays`) left out:
-    - {"kind": "struct" or "union", "packed": bool}, also for a packed array of a packed struct
-      or union, whose packed dimensions are written on the port;
+    - {"kind": "struct" or "union", "packed": bool, "sub_ports": list}, also for a packed array
+      of a packed struct or union, whose packed dimensions are written on the port. sub_ports
+      are its fields, see _sub_port(), or None if one cannot be described, with a warning;
     - {"kind": "integral", "width": int, "scalar": bool} for an enum or a vector;
     - {"kind": "unresolved"} when the type is not declared in the files given;
     - {"kind": "other"} for a type with no bit width, e.g. real or string.
@@ -74,7 +132,13 @@ def _resolved_type(port_type: pyslang.ast.Type) -> dict:
         return {"kind": "unresolved"}
     if base.kind in _STRUCT_KINDS:
         struct_type, packed = _STRUCT_KINDS[base.kind]
-        return {"kind": struct_type, "packed": packed}
+        try:
+            sub_ports: Optional[list[dict]] = [_sub_port(field) for field in base]
+        except _UnsupportedField as exc:
+            # subPorts are optional, so the port is still right without them, only less detailed.
+            warnings.warn(f"port '{port_name}' is written without its subPorts: {exc}", stacklevel=3)
+            sub_ports = None
+        return {"kind": struct_type, "packed": packed, "sub_ports": sub_ports}
     if port_type.isIntegral:
         return {"kind": "integral", "width": port_type.bitWidth, "scalar": port_type.canonicalType.isScalar}
     return {"kind": "other"}
@@ -114,7 +178,7 @@ def resolve_port_types(
             continue
         for port in instance.body.portList:
             if port.kind == pyslang.ast.SymbolKind.Port:
-                result[port.name] = _resolved_type(port.type)
+                result[port.name] = _resolved_type(port.name, port.type)
     return result
 
 
@@ -364,7 +428,10 @@ def _typedef_port(name: str, type_name: str, resolved: Optional[dict]) -> dict:
         )
         return {"is_struct": True, "type_name": type_name, "struct_type": "struct", "packed": False}
     if kind in ("struct", "union"):
-        return {"is_struct": True, "type_name": type_name, "struct_type": kind, "packed": resolved["packed"]}
+        entry = {"is_struct": True, "type_name": type_name, "struct_type": kind, "packed": resolved["packed"]}
+        if resolved.get("sub_ports") is not None:
+            entry["sub_ports"] = resolved["sub_ports"]
+        return entry
     if kind == "integral":
         width = resolved["width"]
         return {"type_name": type_name, "packed_dims": [] if resolved["scalar"] else [(str(width - 1), "0")]}
@@ -377,7 +444,8 @@ def _typedef_port(name: str, type_name: str, resolved: Optional[dict]) -> dict:
 def extract_ports(header: dict, port_types: Optional[dict[str, dict]] = None) -> list[dict]:
     """Return a list of port dicts with keys:
     name, direction, is_interface, is_struct, type_name, packed_dims, unpacked_dims
-    (plus iface_type, modport for interface ports, and struct_type, packed for struct ports).
+    (plus iface_type, modport for interface ports, and struct_type, packed for struct ports, and
+    sub_ports for a struct port whose fields are known, see _sub_port()).
 
     `port_types` is what the port types resolve to, from resolve_port_types(). A port whose type
     is a typedef becomes:

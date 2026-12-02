@@ -45,6 +45,35 @@ def _build_arrays(dims: list[tuple[str, str]]) -> list[ipxact.ArrayBound]:
     return [ipxact.ArrayBound(left=ipxact.Expression(left), right=ipxact.Expression(right)) for left, right in dims]
 
 
+def _build_sub_port(sub_port: dict, direction: ipxact.Direction) -> ipxact.SubPort:
+    """A sub-port dict of sv_parser._sub_port() as an ipxact.SubPort. Every (sub)port of a
+    structured port has its direction (SCR 6.28)."""
+    vectors = _build_vectors(sub_port["packed_dims"])
+    if sub_port["kind"] == "wire":
+        type_name = sub_port["type_name"]
+        return ipxact.SubPort(
+            name=sub_port["name"],
+            wire=ipxact.WirePort(
+                direction=direction,
+                vectors=vectors,
+                wire_type_defs=[ipxact.WireTypeDef(type_name=type_name)] if type_name else [],
+            ),
+            arrays=_build_arrays(sub_port["unpacked_dims"]),
+        )
+    return ipxact.SubPort(
+        name=sub_port["name"],
+        structured=ipxact.StructuredPort(
+            struct_type=sub_port["kind"],
+            vectors=vectors,
+            sub_ports=[_build_sub_port(s, direction) for s in sub_port["sub_ports"]],
+            packed=sub_port["packed"],
+            direction=direction,
+            struct_port_type_defs=[ipxact.StructPortTypeDef(type_name=sub_port["type_name"])],
+        ),
+        arrays=_build_arrays(sub_port["unpacked_dims"]),
+    )
+
+
 def _build_port(port: dict, qualifier: Optional[ipxact.Qualifier] = None) -> ipxact.Port:
     arrays = _build_arrays(port["unpacked_dims"])
 
@@ -64,16 +93,17 @@ def _build_port(port: dict, qualifier: Optional[ipxact.Qualifier] = None) -> ipx
         )
 
     if port["is_struct"]:
-        # A port dict made without the typedef resolved has neither key, see
+        direction = ipxact.Direction(port["direction"])
+        # A port dict made without the typedef resolved has none of these keys, see
         # sv_parser.extract_ports() for why it is then unpacked.
         return ipxact.Port(
             name=port["name"],
             structured=ipxact.StructuredPort(
                 struct_type=port.get("struct_type", "struct"),
                 vectors=_build_vectors(port["packed_dims"]),
-                sub_ports=[],
+                sub_ports=[_build_sub_port(s, direction) for s in port.get("sub_ports", [])],
                 packed=port.get("packed", False),
-                direction=ipxact.Direction(port["direction"]),
+                direction=direction,
                 struct_port_type_defs=[ipxact.StructPortTypeDef(type_name=port["type_name"])],
             ),
             arrays=arrays,

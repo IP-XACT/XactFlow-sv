@@ -115,7 +115,7 @@ def test_import_struct_port():
     assert port.structured == ipxact.StructuredPort(
         struct_type="struct",
         direction=ipxact.Direction.IN,
-        sub_ports=[],
+        sub_ports=[ipxact.SubPort(name="psel", wire=ipxact.WirePort(direction=ipxact.Direction.IN))],
         struct_port_type_defs=[ipxact.StructPortTypeDef(type_name="apb_req_t")],
     )
     assert port.wire is None
@@ -136,7 +136,16 @@ def test_import_typedef_ports_with_package_option(package):
     assert ports["packed_req_i"].structured == ipxact.StructuredPort(
         struct_type="struct",
         direction=ipxact.Direction.IN,
-        sub_ports=[],
+        sub_ports=[
+            ipxact.SubPort(name="valid", wire=ipxact.WirePort(direction=ipxact.Direction.IN)),
+            ipxact.SubPort(
+                name="data",
+                wire=ipxact.WirePort(
+                    direction=ipxact.Direction.IN,
+                    vectors=[ipxact.Vector(left=ipxact.Expression("7"), right=ipxact.Expression("0"))],
+                ),
+            ),
+        ],
         packed=True,
         struct_port_type_defs=[ipxact.StructPortTypeDef(type_name="types_pkg::packed_req_t")],
     )
@@ -160,6 +169,74 @@ def test_import_typedef_ports_without_package_option_warns():
         )
 
     assert all(p.structured.packed is False for p in component.model.ports)
+
+
+def _import_struct_fields(**options):
+    return _import(
+        FIXTURES / "struct_fields" / "struct_fields.sv",
+        package=str(FIXTURES / "struct_fields" / "fields_pkg.sv"),
+        **{"metadata": str(FIXTURES / "struct_fields" / "ipxact.json"), **options},
+    )
+
+
+def _vector(left, right):
+    return ipxact.Vector(left=ipxact.Expression(left), right=ipxact.Expression(right))
+
+
+def test_struct_fields_are_sub_ports():
+    with pytest.warns(UserWarning, match="'weight'"):
+        component = _import_struct_fields()
+
+    fields = {s.name: s for s in {p.name: p for p in component.model.ports}["fields_o"].structured.sub_ports}
+    out = ipxact.Direction.OUT
+    assert fields["flag"].wire == ipxact.WirePort(direction=out)
+    # Every packed dimension is a vector, elaborated: W-1 gives 7.
+    assert fields["bytes"].wire.vectors == [_vector("3", "0"), _vector("7", "0")]
+    assert fields["beat"].structured == ipxact.StructuredPort(
+        struct_type="struct",
+        direction=out,
+        sub_ports=[
+            ipxact.SubPort(name="valid", wire=ipxact.WirePort(direction=out)),
+            ipxact.SubPort(name="data", wire=ipxact.WirePort(direction=out, vectors=[_vector("7", "0")])),
+        ],
+        struct_port_type_defs=[ipxact.StructPortTypeDef(type_name="fields_pkg::beat_t")],
+    )
+    # typeName is mandatory (port.xsd), so an anonymous struct gets its SV text.
+    assert fields["anon"].structured.struct_port_type_defs == [
+        ipxact.StructPortTypeDef(type_name="struct packed{logic x;}")
+    ]
+    assert fields["state"].wire == ipxact.WirePort(
+        direction=out,
+        vectors=[_vector("1", "0")],
+        wire_type_defs=[ipxact.WireTypeDef(type_name="fields_pkg::state_t")],
+    )
+    assert fields["count"].wire.vectors == [_vector("31", "0")]
+    assert fields["beats"].arrays == [ipxact.ArrayBound(left=ipxact.Expression("0"), right=ipxact.Expression("1"))]
+    assert fields["beats"].structured.struct_port_type_defs[0].type_name == "fields_pkg::beat_t"
+    assert fields["pair"].structured.vectors == [_vector("1", "0")]
+    assert (fields["word"].structured.struct_type, fields["word"].structured.packed) == ("union", True)
+
+
+def test_struct_with_a_field_without_bit_width_has_no_sub_ports():
+    with pytest.warns(UserWarning, match="port 'with_real_i' is written without its subPorts: field 'weight'"):
+        component = _import_struct_fields()
+
+    port = {p.name: p for p in component.model.ports}["with_real_i"]
+    assert port.structured.sub_ports == []
+    assert port.structured.packed is False
+
+
+def test_struct_field_sub_ports_pass_the_structured_port_rules():
+    with pytest.warns(UserWarning):
+        component = _import_struct_fields()
+
+    rules = {"SCR 6.57", "SCR 6.58", "SCR 6.59"}
+    assert [d.message for d in SCR.run_single_doc_checks(component) if d.rule_id in rules] == []
+
+
+def test_bus_mapping_to_a_missing_struct_field_raises():
+    with pytest.warns(UserWarning), pytest.raises(ValueError, match="'payload' is not a field of its struct"):
+        _import_struct_fields(metadata=str(FIXTURES / "struct_fields" / "bus_ipxact.json"))
 
 
 def test_interface_port_without_modport_has_no_role():

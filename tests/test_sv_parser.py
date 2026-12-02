@@ -454,7 +454,30 @@ def test_only_the_chosen_module_is_resolved(tmp_path):
         "module m (input s_t s);\nendmodule\n"
     )
 
-    assert resolve_port_types(sv_file, "m", []) == {"s": {"kind": "struct", "packed": True}}
+    assert resolve_port_types(sv_file, "m", []) == {
+        "s": {
+            "kind": "struct",
+            "packed": True,
+            "sub_ports": [{"name": "a", "kind": "wire", "type_name": "", "packed_dims": [], "unpacked_dims": []}],
+        }
+    }
+
+
+def test_struct_field_of_a_package_not_given_is_named_in_the_warning(tmp_path):
+    a_pkg = tmp_path / "a_pkg.sv"
+    a_pkg.write_text("package a_pkg;\n  typedef struct { b_pkg::mid_t mid; logic x; } top_t;\nendpackage\n")
+    b_pkg = tmp_path / "b_pkg.sv"
+    b_pkg.write_text("package b_pkg;\n  typedef struct packed { logic v; } mid_t;\nendpackage\n")
+    sv_file = tmp_path / "m.sv"
+    sv_file.write_text("module m (input a_pkg::top_t t);\nendmodule\n")
+
+    with pytest.warns(UserWarning, match="the type 'b_pkg::mid_t' of field 'mid' cannot be resolved"):
+        port_types = resolve_port_types(sv_file, "m", [], package_files=[str(a_pkg)])
+    # The port itself is resolved, only its subPorts are left out.
+    assert port_types["t"] == {"kind": "struct", "packed": False, "sub_ports": None}
+
+    port_types = resolve_port_types(sv_file, "m", [], package_files=[str(a_pkg), str(b_pkg)])
+    assert [s["name"] for s in port_types["t"]["sub_ports"][0]["sub_ports"]] == ["v"]
 
 
 def test_typedef_without_bit_width_raises_not_implemented(tmp_path):
