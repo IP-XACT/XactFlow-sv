@@ -2,28 +2,36 @@
 
 Uses pyslang to parse the file into a SyntaxTree, then reads the tree as JSON. Only the
 module's parameters and ports are read (the header, plus the body parameters when there is
-no parameter port list), with no elaboration, no symbol resolution, no package loading.
-Types, values, and dimension expressions are taken verbatim from the source text, matching
-how IP-XACT's own expression model treats them.
+no parameter port list). Types, values, and dimension expressions are taken verbatim from the
+source text, matching how IP-XACT's own expression model treats them.
+
+The one exception is a port whose type is a typedef: whether it is a packed or unpacked
+struct, a union or a plain vector is only known from the typedef, which usually lives in a
+package of another file. resolve_port_types() elaborates the module with those package files
+to find out, and extract_ports() takes its result.
 """
 
 from __future__ import annotations
 
 import json
+import warnings
 from pathlib import Path
 from typing import Optional
 
 import pyslang
 
 
-def parse_sv(sv_file: Path, defines: list[str], include_dirs: Optional[list[str]] = None) -> dict:
-    """Parse `sv_file` with pyslang and return its SyntaxTree as a dict."""
-    source_manager = pyslang.SourceManager()
+def _bag(defines: list[str], include_dirs: Optional[list[str]]) -> pyslang.Bag:
     options = pyslang.parsing.PreprocessorOptions()
     options.predefines = list(defines)
     options.additionalIncludePaths = list(include_dirs or [])
     bag = pyslang.Bag()
     bag.preprocessorOptions = options
+    return bag
+
+
+def _syntax_tree(sv_file: Path, source_manager: pyslang.SourceManager, bag: pyslang.Bag) -> pyslang.syntax.SyntaxTree:
+    """Parse `sv_file`, raising a ValueError on any SystemVerilog error."""
     tree = pyslang.syntax.SyntaxTree.fromFile(str(sv_file), source_manager, bag)
 
     errors = [d for d in tree.diagnostics if d.isError()]
@@ -31,8 +39,83 @@ def parse_sv(sv_file: Path, defines: list[str], include_dirs: Optional[list[str]
         raise ValueError(
             f"{sv_file} has SystemVerilog errors:\n" + pyslang.DiagnosticEngine.reportAll(source_manager, errors)
         )
+    return tree
 
+
+def parse_sv(sv_file: Path, defines: list[str], include_dirs: Optional[list[str]] = None) -> dict:
+    """Parse `sv_file` with pyslang and return its SyntaxTree as a dict."""
+    tree = _syntax_tree(sv_file, pyslang.SourceManager(), _bag(defines, include_dirs))
     return json.loads(tree.to_json())
+
+
+_STRUCT_KINDS = {
+    pyslang.ast.SymbolKind.PackedStructType: ("struct", True),
+    pyslang.ast.SymbolKind.UnpackedStructType: ("struct", False),
+    pyslang.ast.SymbolKind.PackedUnionType: ("union", True),
+    pyslang.ast.SymbolKind.UnpackedUnionType: ("union", False),
+}
+
+
+def _resolved_type(port_type: pyslang.ast.Type) -> dict:
+    """What `port_type` resolves to, its unpacked dimensions (the port's `arrays`) left out:
+    - {"kind": "struct" or "union", "packed": bool}, also for a packed array of a packed struct
+      or union, whose packed dimensions are written on the port;
+    - {"kind": "integral", "width": int, "scalar": bool} for an enum or a vector;
+    - {"kind": "unresolved"} when the type is not declared in the files given;
+    - {"kind": "other"} for a type with no bit width, e.g. real or string.
+    """
+    while port_type.canonicalType.isUnpackedArray:
+        port_type = port_type.canonicalType.arrayElementType
+    base = port_type.canonicalType
+    while base.isPackedArray:
+        base = base.arrayElementType.canonicalType
+
+    if base.isError:
+        return {"kind": "unresolved"}
+    if base.kind in _STRUCT_KINDS:
+        struct_type, packed = _STRUCT_KINDS[base.kind]
+        return {"kind": struct_type, "packed": packed}
+    if port_type.isIntegral:
+        return {"kind": "integral", "width": port_type.bitWidth, "scalar": port_type.canonicalType.isScalar}
+    return {"kind": "other"}
+
+
+def resolve_port_types(
+    sv_file: Path,
+    module_name: str,
+    defines: list[str],
+    include_dirs: Optional[list[str]] = None,
+    package_files: Optional[list[str]] = None,
+) -> dict[str, dict]:
+    """Elaborate module `module_name` of `sv_file` together with `package_files` (the files
+    declaring the packages its port types come from), and return what the data type of each of
+    its ports resolves to, by port name, see _resolved_type(). Interface ports are left out.
+
+    Anything else the elaboration reports (an unknown submodule, an unresolved name in the
+    module body) is ignored: only the port types are read, and a type that cannot be resolved
+    is reported by extract_ports().
+    """
+    source_manager = pyslang.SourceManager()
+    bag = _bag(defines, include_dirs)
+    compilation_options = pyslang.ast.CompilationOptions()
+    compilation_options.topModules = {module_name}
+    bag.compilationOptions = compilation_options
+
+    compilation = pyslang.ast.Compilation(bag)
+    for package_file in package_files or []:
+        if not Path(package_file).is_file():
+            raise ValueError(f"package file {package_file} not found")
+        compilation.addSyntaxTree(_syntax_tree(Path(package_file), source_manager, bag))
+    compilation.addSyntaxTree(_syntax_tree(sv_file, source_manager, bag))
+
+    result = {}
+    for instance in compilation.getRoot().topInstances:
+        if instance.name != module_name:
+            continue
+        for port in instance.body.portList:
+            if port.kind == pyslang.ast.SymbolKind.Port:
+                result[port.name] = _resolved_type(port.type)
+    return result
 
 
 def find_module(tree_json: dict, module_name: Optional[str] = None) -> dict:
@@ -268,10 +351,42 @@ def _extract_dims(node: dict, allow_size_shorthand: bool = False) -> list[tuple[
     ]
 
 
-def extract_ports(header: dict) -> list[dict]:
+def _typedef_port(name: str, type_name: str, resolved: Optional[dict]) -> dict:
+    """The entries of the port dict of port `name`, of typedef `type_name`, that depend on what
+    the typedef resolves to, see extract_ports()."""
+    resolved = resolved or {"kind": "unresolved"}
+    kind = resolved["kind"]
+    if kind == "unresolved":
+        warnings.warn(
+            f"the type '{type_name}' of port '{name}' cannot be resolved, so the port is written as an "
+            "unpacked struct: give the file that declares it as a package file ('package' option)",
+            stacklevel=3,
+        )
+        return {"is_struct": True, "type_name": type_name, "struct_type": "struct", "packed": False}
+    if kind in ("struct", "union"):
+        return {"is_struct": True, "type_name": type_name, "struct_type": kind, "packed": resolved["packed"]}
+    if kind == "integral":
+        width = resolved["width"]
+        return {"type_name": type_name, "packed_dims": [] if resolved["scalar"] else [(str(width - 1), "0")]}
+    raise NotImplementedError(
+        f"port '{name}' has data type '{type_name}', which is not yet supported, only integer, vector, "
+        "enum and struct/union typedefs are"
+    )
+
+
+def extract_ports(header: dict, port_types: Optional[dict[str, dict]] = None) -> list[dict]:
     """Return a list of port dicts with keys:
     name, direction, is_interface, is_struct, type_name, packed_dims, unpacked_dims
-    (plus iface_type, modport for interface ports).
+    (plus iface_type, modport for interface ports, and struct_type, packed for struct ports).
+
+    `port_types` is what the port types resolve to, from resolve_port_types(). A port whose type
+    is a typedef becomes:
+    - a struct port, with the struct_type ("struct" or "union") and packed-ness of the typedef;
+    - a wire port if the typedef is an enum or a vector, its width as a single packed
+      dimension, as it is not written on the port, and the typedef's name as type_name;
+    - an unpacked struct port, with a warning, if the typedef cannot be resolved (it is not in
+      `port_types`). Packed would be the more permissive guess: two packed struct ports are
+      always compatible (IEEE 1685-2022 SCR 6.50), so a type mismatch would go unnoticed.
     """
     ports_node = header.get("ports", {})
     result = []
@@ -338,22 +453,19 @@ def extract_ports(header: dict) -> list[dict]:
             )
         unpacked_dims = _extract_dims(declarator, allow_size_shorthand=True)
 
+        entry = {
+            "name": name,
+            "direction": direction,
+            "is_interface": False,
+            "is_struct": False,
+            "type_name": "",
+            "packed_dims": packed_dims,
+            "unpacked_dims": unpacked_dims,
+        }
         # A NamedType/ScopedType base (e.g. 'apb_req_t', 'my_pkg::my_req_t', or a
-        # 'parameter type' default) is a struct/union/typedef reference, not a builtin
-        # vector type: its width and field layout are unknown without elaboration.
-        is_struct = data_type.get("kind") in ("NamedType", "ScopedType")
-        type_name = _text(data_type) if is_struct else ""
-
-        result.append(
-            {
-                "name": name,
-                "direction": direction,
-                "is_interface": False,
-                "is_struct": is_struct,
-                "type_name": type_name,
-                "packed_dims": packed_dims,
-                "unpacked_dims": unpacked_dims,
-            }
-        )
+        # 'parameter type') is a typedef reference, not a builtin vector type.
+        if type_kind in ("NamedType", "ScopedType"):
+            entry.update(_typedef_port(name, _text(data_type), (port_types or {}).get(name)))
+        result.append(entry)
 
     return result

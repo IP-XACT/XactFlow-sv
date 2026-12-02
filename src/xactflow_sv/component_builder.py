@@ -64,12 +64,15 @@ def _build_port(port: dict, qualifier: Optional[ipxact.Qualifier] = None) -> ipx
         )
 
     if port["is_struct"]:
+        # A port dict made without the typedef resolved has neither key, see
+        # sv_parser.extract_ports() for why it is then unpacked.
         return ipxact.Port(
             name=port["name"],
             structured=ipxact.StructuredPort(
-                struct_type="struct",
+                struct_type=port.get("struct_type", "struct"),
                 vectors=_build_vectors(port["packed_dims"]),
                 sub_ports=[],
+                packed=port.get("packed", False),
                 direction=ipxact.Direction(port["direction"]),
                 struct_port_type_defs=[ipxact.StructPortTypeDef(type_name=port["type_name"])],
             ),
@@ -82,6 +85,8 @@ def _build_port(port: dict, qualifier: Optional[ipxact.Qualifier] = None) -> ipx
             direction=ipxact.Direction(port["direction"]),
             qualifier=qualifier,
             vectors=_build_vectors(port["packed_dims"]),
+            # An enum or vector typedef keeps its SV type name.
+            wire_type_defs=[ipxact.WireTypeDef(type_name=port["type_name"])] if port.get("type_name") else [],
         ),
         arrays=arrays,
     )

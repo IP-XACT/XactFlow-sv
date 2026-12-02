@@ -105,8 +105,15 @@ IP-XACT's own expression model treats them.
 - **Ports**:
   - a vector or scalar port is a `wire` port, its packed dimensions giving the `vectors`.
     Built-in integer types get their width, e.g. `int` gives `[31:0]`;
-  - a struct/typedef-typed port is a `structured` port of type `struct`, with the type name
-    in `structPortTypeDefs` (its width is not known without elaboration);
+  - a port typed by a struct or union typedef is a `structured` port of type `struct` or
+    `union`, with the type name in `structPortTypeDefs` and `packed` set as in the typedef
+    (`typedef struct packed {` or `typedef struct {`). The typedef is looked up in the `.sv`
+    file and in the files given with the [`package` option](#options). One that cannot be
+    found gives a warning naming the port and its type, and the port is written unpacked:
+    two packed structured ports are always compatible (SCR 6.50), so guessing packed would
+    hide a type mismatch, while unpacked ones need the same type name;
+  - a port typed by an enum or vector typedef is a `wire` port of the typedef's width, e.g.
+    `[1:0]` for a 2-bit enum, with the type name in `wireTypeDefs`;
   - an SV `interface` port is a `structured` port of type `interface`, with the interface
     name and its modport as role, and `packed="false"` (`packed` defaults to true, and an
     interface port cannot be packed, SCR 6.59);
@@ -219,6 +226,11 @@ library:
   on the CLI or `define=["SYM1", "SYM2=4"]` in Python.
 - `include`: directories to search for `` `include `` files, in addition to the `.sv` file's
   own directory, `--option include=rtl/include,rtl/pkg` or `include=["rtl/include", ...]`.
+- `package`: `.sv` files declaring the packages the port types come from,
+  `--option package=build/regs_pkg.sv,include/types_pkg.sv` or `package=["build/regs_pkg.sv", ...]`.
+  They are elaborated with the module, to know whether a typedef port is a packed or unpacked
+  struct, a union, or an enum or vector, see [Generated component](#generated-component).
+  A package that is `` `include ``d by the `.sv` file needs no `package` option.
 - `module`: name of the module to import. Required when the file declares more than one
   module.
 
@@ -307,6 +319,12 @@ available from Python, not from the metadata file or the CLI.
 - **Only `[left:right]` dimensions are supported**, plus the `[N]` size shorthand on an unpacked
   dimension. Indexed part-selects (`[base+:width]`/`[base-:width]`), queues (`[$]`), dynamic
   arrays (`[]`) and a zero size (`[0]`) raise an error.
+- **A `parameter type` port takes the kind of the parameter's default type**, e.g. a wire
+  port of its width for `parameter type T = logic [7:0]`, which an override of `T` does not
+  change.
+- **Packed dimensions written after a typedef name** (`my_t [3:0] port`) **are kept in the
+  type name**, not given as `vectors`, except for an enum or vector typedef, whose width
+  includes them.
 - **Ports with a data type that has no bit width are not supported**: `real`, `shortreal`,
   `realtime`, `string`, `chandle`, `event`. Built-in integer types get their width as a
   vector, e.g. `int` gives `[31:0]` and `byte` gives `[7:0]`.

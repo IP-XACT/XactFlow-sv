@@ -2,7 +2,14 @@ from pathlib import Path
 
 import pytest
 
-from xactflow_sv.sv_parser import extract_module_name, extract_parameters, extract_ports, find_module, parse_sv
+from xactflow_sv.sv_parser import (
+    extract_module_name,
+    extract_parameters,
+    extract_ports,
+    find_module,
+    parse_sv,
+    resolve_port_types,
+)
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -352,7 +359,8 @@ def test_port_without_direction_and_type_takes_the_previous_port_header(tmp_path
         ");\nendmodule\n"
     )
 
-    ports_by_name = {p["name"]: p for p in extract_ports(_header(sv_file))}
+    with pytest.warns(UserWarning, match="'apb_req_t'"):
+        ports_by_name = {p["name"]: p for p in extract_ports(_header(sv_file))}
     for first, second in [("a", "b"), ("c", "d"), ("r1", "r2"), ("s0", "s1"), ("w0", "w1")]:
         assert ports_by_name[second] == {**ports_by_name[first], "name": second}
     # The data type is inherited, not the unpacked dimensions of the previous declarator.
@@ -368,3 +376,104 @@ def test_duplicate_module_names_raise(tmp_path):
 
     with pytest.raises(ValueError, match="declares module\\(s\\) m more than once"):
         find_module(parse_sv(sv_file, []), "m")
+
+
+TYPEDEF_PORTS = FIXTURES / "typedef_ports"
+
+
+def _typedef_ports(package_files):
+    sv_file = TYPEDEF_PORTS / "typedef_ports.sv"
+    port_types = resolve_port_types(sv_file, "typedef_ports", [], package_files=package_files)
+    return {p["name"]: p for p in extract_ports(_header(sv_file), port_types)}
+
+
+def test_typedef_ports_take_their_kind_and_packedness_from_the_package():
+    ports = _typedef_ports([str(TYPEDEF_PORTS / "types_pkg.sv")])
+
+    def struct(name):
+        return {key: ports[name][key] for key in ("is_struct", "struct_type", "packed", "type_name")}
+
+    assert struct("packed_req_i") == {
+        "is_struct": True, "struct_type": "struct", "packed": True, "type_name": "types_pkg::packed_req_t"
+    }
+    assert struct("unpacked_req_i") == {
+        "is_struct": True, "struct_type": "struct", "packed": False, "type_name": "unpacked_req_t"
+    }
+    assert struct("packed_word_i") == {
+        "is_struct": True, "struct_type": "union", "packed": True, "type_name": "packed_word_t"
+    }
+    assert struct("unpacked_word_o") == {
+        "is_struct": True, "struct_type": "union", "packed": False, "type_name": "unpacked_word_t"
+    }
+    # A typedef of a typedef resolves to the struct it names.
+    assert struct("alias_req_i")["packed"] is True
+    # An array of structs is resolved through to its element type, unpacked dimensions staying
+    # the port's arrays.
+    assert ports["packed_reqs_i"]["packed"] is True
+    assert ports["unpacked_reqs_i"]["packed"] is False
+    assert ports["unpacked_reqs_i"]["unpacked_dims"] == [("(2)-1", "0")]
+
+
+def test_enum_and_vector_typedef_ports_are_wire_ports_of_their_width():
+    ports = _typedef_ports([str(TYPEDEF_PORTS / "types_pkg.sv")])
+
+    assert ports["state_o"]["is_struct"] is False
+    assert ports["state_o"]["type_name"] == "state_t"
+    assert ports["state_o"]["packed_dims"] == [("1", "0")]
+    assert ports["half_o"]["packed_dims"] == [("15", "0")]
+    # The port's own packed dimensions are part of its width.
+    assert ports["halves_o"]["packed_dims"] == [("31", "0")]
+
+
+def test_unresolved_typedef_port_is_unpacked_with_a_warning():
+    with pytest.warns(UserWarning) as record:
+        ports = _typedef_ports([])
+
+    messages = [str(w.message) for w in record]
+    assert any("'types_pkg::packed_req_t' of port 'packed_req_i'" in m for m in messages)
+    assert ports["packed_req_i"]["is_struct"] is True
+    assert ports["packed_req_i"]["packed"] is False
+    # Without the package, an enum typedef cannot be told from a struct either.
+    assert ports["state_o"]["is_struct"] is True
+
+
+def test_typedef_in_the_module_file_is_resolved_without_package_files(tmp_path):
+    sv_file = tmp_path / "m.sv"
+    sv_file.write_text("typedef struct { logic a; } s_t;\nmodule m (input s_t s);\nendmodule\n")
+
+    port_types = resolve_port_types(sv_file, "m", [])
+    (port,) = extract_ports(_header(sv_file), port_types)
+    assert (port["is_struct"], port["packed"]) == (True, False)
+
+
+def test_only_the_chosen_module_is_resolved(tmp_path):
+    sv_file = tmp_path / "m.sv"
+    sv_file.write_text(
+        "typedef struct packed { logic a; } s_t;\n"
+        "module top (input s_t t);\n  m u (.s(t));\nendmodule\n"
+        "module m (input s_t s);\nendmodule\n"
+    )
+
+    assert resolve_port_types(sv_file, "m", []) == {"s": {"kind": "struct", "packed": True}}
+
+
+def test_typedef_without_bit_width_raises_not_implemented(tmp_path):
+    sv_file = tmp_path / "m.sv"
+    sv_file.write_text("typedef real r_t;\nmodule m (input r_t a);\nendmodule\n")
+
+    port_types = resolve_port_types(sv_file, "m", [])
+    with pytest.raises(NotImplementedError, match="port 'a' has data type 'r_t'"):
+        extract_ports(_header(sv_file), port_types)
+
+
+def test_missing_package_file_raises(tmp_path):
+    with pytest.raises(ValueError, match="package file .*missing_pkg.sv not found"):
+        _typedef_ports([str(tmp_path / "missing_pkg.sv")])
+
+
+def test_package_file_with_errors_raises(tmp_path):
+    bad_pkg = tmp_path / "bad_pkg.sv"
+    bad_pkg.write_text("package bad_pkg;\n  typedef struct { logic a } s_t;\nendpackage\n")
+
+    with pytest.raises(ValueError, match="bad_pkg.sv has SystemVerilog errors"):
+        _typedef_ports([str(bad_pkg)])

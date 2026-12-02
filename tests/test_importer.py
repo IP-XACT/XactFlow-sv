@@ -121,6 +121,47 @@ def test_import_struct_port():
     assert port.wire is None
 
 
+PACKAGE_FILE = str(FIXTURES / "typedef_ports" / "types_pkg.sv")
+
+
+@pytest.mark.parametrize("package", [PACKAGE_FILE, [PACKAGE_FILE]])
+def test_import_typedef_ports_with_package_option(package):
+    component = _import(
+        FIXTURES / "typedef_ports" / "typedef_ports.sv",
+        metadata=str(FIXTURES / "typedef_ports" / "ipxact.json"),
+        package=package,
+    )
+
+    ports = {p.name: p for p in component.model.ports}
+    assert ports["packed_req_i"].structured == ipxact.StructuredPort(
+        struct_type="struct",
+        direction=ipxact.Direction.IN,
+        sub_ports=[],
+        packed=True,
+        struct_port_type_defs=[ipxact.StructPortTypeDef(type_name="types_pkg::packed_req_t")],
+    )
+    assert ports["unpacked_req_i"].structured.packed is False
+    assert (ports["unpacked_word_o"].structured.struct_type, ports["unpacked_word_o"].structured.packed) == (
+        "union",
+        False,
+    )
+    assert ports["state_o"].wire == ipxact.WirePort(
+        direction=ipxact.Direction.OUT,
+        vectors=[ipxact.Vector(left=ipxact.Expression("1"), right=ipxact.Expression("0"))],
+        wire_type_defs=[ipxact.WireTypeDef(type_name="state_t")],
+    )
+
+
+def test_import_typedef_ports_without_package_option_warns():
+    with pytest.warns(UserWarning, match="'package' option"):
+        component = _import(
+            FIXTURES / "typedef_ports" / "typedef_ports.sv",
+            metadata=str(FIXTURES / "typedef_ports" / "ipxact.json"),
+        )
+
+    assert all(p.structured.packed is False for p in component.model.ports)
+
+
 def test_interface_port_without_modport_has_no_role():
     port = _build_port(
         {

@@ -9,7 +9,14 @@ from .bus_interfaces import build_bus_interfaces, validate_bus_interfaces
 from .component_builder import build_component
 from .qualifiers import find_qualifiers
 from .register_map import build_memory_maps
-from .sv_parser import extract_module_name, extract_parameters, extract_ports, find_module, parse_sv
+from .sv_parser import (
+    extract_module_name,
+    extract_parameters,
+    extract_ports,
+    find_module,
+    parse_sv,
+    resolve_port_types,
+)
 
 # Accepted top-level keys of the metadata file.
 _METADATA_KEYS = ("vendor", "library", "version", "busInterfaces", "registerFile", "clocks", "resets")
@@ -102,8 +109,9 @@ class SVImporter(Importer):
     "vlnv_library", "vlnv_version" and "registerFile" (resolved relative to the CWD), which
     then have the same meaning as the metadata file's "vendor", "library", "version" and
     "registerFile". "define" (preprocessor symbols), "include" (`include
-    search directories, resolved relative to the CWD), and "module" (the module to import,
-    required when the file declares more than one).
+    search directories, resolved relative to the CWD), "package" (files declaring the packages
+    the port types come from, resolved relative to the CWD, see sv_parser.resolve_port_types),
+    and "module" (the module to import, required when the file declares more than one).
 
     import_() writes no file. The CLI, `xactflow sv SOURCE`, writes the component XML through
     xactflow-component's "component" exporter, into --output, unless --no-xml is given.
@@ -124,6 +132,7 @@ class SVImporter(Importer):
 
         defines = _list_option(options, "define")
         include_dirs = _list_option(options, "include")
+        package_files = _list_option(options, "package")
         module_option = options.get("module")
         if module_option is not None and not isinstance(module_option, str):
             raise ValueError(f"option 'module' must be a module name string, got: {module_option!r}")
@@ -133,7 +142,8 @@ class SVImporter(Importer):
         header = module_node.get("header", {})
         module_name = extract_module_name(header)
         params = extract_parameters(header, module_node.get("members", []))
-        ports = extract_ports(header)
+        port_types = resolve_port_types(source_path, module_name, defines, include_dirs, package_files)
+        ports = extract_ports(header, port_types)
 
         register_file = metadata.get("registerFile")
         if register_file is not None and not (isinstance(register_file, str) and register_file):
