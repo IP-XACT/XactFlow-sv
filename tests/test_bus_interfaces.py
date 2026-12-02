@@ -75,6 +75,7 @@ def test_interface_port_bus_interface_mapping():
     assert ports_by_name["apb"].structured == ipxact.StructuredPort(
         struct_type="interface",
         sub_ports=[],
+        packed=False,
         struct_port_type_defs=[ipxact.StructPortTypeDef(type_name="apb_if", role="slave")],
     )
     assert ports_by_name["apb"].wire is None

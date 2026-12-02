@@ -3,7 +3,7 @@ from pathlib import Path
 import ipxact
 import pytest
 
-from xactflow import Library, evaluate, parameter_resolver
+from xactflow import SCR, Library, evaluate, parameter_resolver
 from xactflow.cli import main
 from xactflow_sv import SVImporter
 from xactflow_sv.component_builder import _build_port
@@ -136,6 +136,18 @@ def test_interface_port_without_modport_has_no_role():
     )
 
     assert port.structured.struct_port_type_defs == [ipxact.StructPortTypeDef(type_name="interface")]
+
+
+def test_interface_port_is_unpacked():
+    """An interface port is never packed (IEEE 1685-2022 SCR 6.59), and `packed` defaults to true."""
+    component = _import(
+        FIXTURES / "apb_target_interface" / "apb_target.sv",
+        metadata=str(FIXTURES / "apb_target_interface" / "apb_target_ipxact.json"),
+    )
+
+    port = {p.name: p for p in component.model.ports}["apb"]
+    assert port.structured.packed is False
+    assert [d for d in SCR.run_single_doc_checks(component) if d.rule_id == "SCR 6.59"] == []
 
 
 def test_import_interface_array_port():

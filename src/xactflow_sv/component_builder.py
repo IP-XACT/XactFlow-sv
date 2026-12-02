@@ -49,11 +49,13 @@ def _build_port(port: dict, qualifier: Optional[ipxact.Qualifier] = None) -> ipx
     arrays = _build_arrays(port["unpacked_dims"])
 
     if port["is_interface"]:
+        # `packed` defaults to true, but an interface port is never packed (SCR 6.59).
         return ipxact.Port(
             name=port["name"],
             structured=ipxact.StructuredPort(
                 struct_type="interface",
                 sub_ports=[],
+                packed=False,
                 struct_port_type_defs=[
                     ipxact.StructPortTypeDef(type_name=port["iface_type"], role=port["modport"] or None)
                 ],

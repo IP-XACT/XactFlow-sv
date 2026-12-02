@@ -108,7 +108,8 @@ IP-XACT's own expression model treats them.
   - a struct/typedef-typed port is a `structured` port of type `struct`, with the type name
     in `structPortTypeDefs` (its width is not known without elaboration);
   - an SV `interface` port is a `structured` port of type `interface`, with the interface
-    name and its modport as role;
+    name and its modport as role, and `packed="false"` (`packed` defaults to true, and an
+    interface port cannot be packed, SCR 6.59);
   - unpacked dimensions become `arrays`, `[N]` giving `[(N)-1:0]`;
   - a clock or reset wire port gets an `isClock` or `isReset` (with its `level`) qualifier,
     see [Clocks and resets](#clocks-and-resets).
