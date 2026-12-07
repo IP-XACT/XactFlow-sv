@@ -1,0 +1,33 @@
+{
+    "vendor": "Vendor",
+    "library": "Library",
+    "version": "1.0",
+    "parameters": {"DEVICE0_BASE": "32'h0", "DEVICE0_SIZE": "32'h1", "DEVICE1_BASE": "32'h0", "DEVICE1_SIZE": 1},
+    "parameterValues": {"ADDR_TABLE": "{DEVICE1_BASE, DEVICE0_BASE}"},
+    "addressSpaces": {
+        "device0_space": {"range": "DEVICE0_SIZE", "width": 32},
+        "device1_space": {"range": "DEVICE1_SIZE", "width": "32", "addressUnitBits": 8}
+    },
+    "busInterfaces": {
+        "host": {
+            "bus": "Vendor:Library:obi:1.0",
+            "mode": "target",
+            "ports": {"ADDR": "host_addr_i", "REQ": "host_req_i"},
+            "transparentBridges": ["device0", "device1"]
+        },
+        "device0": {
+            "bus": "Vendor:Library:obi:1.0",
+            "mode": "initiator",
+            "ports": {"ADDR": "device_addr_o[31:0]", "REQ": "device_req_o[0]"},
+            "addressSpace": "device0_space",
+            "baseAddress": "DEVICE0_BASE"
+        },
+        "device1": {
+            "bus": "Vendor:Library:obi:1.0",
+            "mode": "initiator",
+            "ports": {"ADDR": "device_addr_o[63:32]", "REQ": "device_req_o[1]"},
+            "addressSpace": "device1_space",
+            "baseAddress": "DEVICE1_BASE"
+        }
+    }
+}

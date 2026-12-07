@@ -323,7 +323,8 @@ def extract_parameters(header: dict, members: Optional[list[dict]] = None) -> li
       one defaults to 'parameter'. Body parameters are then local, so they are ignored.
     - Otherwise, the 'parameter' declarations of the module body (`members`) are read.
 
-    'localparam' declarations are always skipped.
+    'localparam' declarations are always skipped here; those of the parameter port list are
+    returned by extract_local_parameters().
     """
     params_node = header.get("parameters")
     if params_node:
@@ -332,7 +333,29 @@ def extract_parameters(header: dict, members: Optional[list[dict]] = None) -> li
         declarations = [
             m.get("parameter", {}) for m in members or [] if m.get("kind") == "ParameterDeclarationStatement"
         ]
+    return [param for local, param in _declared_parameters(declarations) if not local]
 
+
+def extract_local_parameters(header: dict) -> list[dict]:
+    """Return the 'localparam's of the module's parameter port list (`#(...)`), as dicts like
+    extract_parameters()' ones, in the order they are declared.
+
+    A port width can use them (`localparam int AW = 4 * W` then `input logic [AW-1:0] a`), so
+    the component needs them as parameters for its port widths to refer to, though not
+    overridable ones. A localparam of the module body cannot be used in the port list, and is
+    not returned.
+    """
+    params_node = header.get("parameters")
+    if not params_node:
+        return []
+    return [param for local, param in _declared_parameters(params_node.get("declarations", [])) if local]
+
+
+def _declared_parameters(declarations: list) -> list[tuple[bool, dict]]:
+    """Every parameter of `declarations` (a parameter port list's, or the module body's
+    parameter declarations), as (is it a localparam, parameter dict). A declaration without
+    a keyword takes the keyword of the one before it, the first one defaulting to 'parameter'.
+    """
     result = []
     keyword = "ParameterKeyword"  # a first declaration without a keyword is a parameter
     for decl in declarations:
@@ -341,20 +364,19 @@ def extract_parameters(header: dict, members: Optional[list[dict]] = None) -> li
             continue
 
         keyword = decl.get("keyword", {}).get("kind") or keyword
-        if keyword == "LocalParamKeyword":
-            continue
+        local = keyword == "LocalParamKeyword"
 
         if kind == "TypeParameterDeclaration":
             for ta in decl.get("declarators", []):
                 if ta.get("kind") != "TypeAssignment":
                     continue
-                result.append(_parameter(ta, "type", arrays=[]))
+                result.append((local, _parameter(ta, "type", arrays=[])))
         else:
             dtype = _type_text(decl.get("type"))
             for d in decl.get("declarators", []):
                 if d.get("kind") != "Declarator":
                     continue
-                result.append(_parameter(d, dtype, arrays=_extract_dims(d, allow_size_shorthand=True)))
+                result.append((local, _parameter(d, dtype, arrays=_extract_dims(d, allow_size_shorthand=True))))
 
     return result
 
