@@ -2,4 +2,4 @@ ipxact-compiler>=0.2.0
 xactflow>=0.5.1
 xactflow-component>=0.2.1
 pyslang>=11.0.0
-systemrdl-compiler>=1.32.2
+systemrdl-compiler>=1.32.1
