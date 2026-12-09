@@ -1,0 +1,17 @@
+{
+    "vendor": "Vendor",
+    "library": "Library",
+    "version": "1.0",
+    "busInterfaces": {
+        "host0": {
+            "bus": "Vendor:Library:obi:1.0",
+            "mode": "target",
+            "ports": {"REQ": "host_req_i[0]", "ADDR": "host_addr_i[31:0]", "GNT": "host_gnt_o[0]"}
+        },
+        "host1": {
+            "bus": "Vendor:Library:obi:1.0",
+            "mode": "target",
+            "ports": {"REQ": "host_req_i[1]", "ADDR": "host_addr_i[63:32]", "GNT": "host_gnt_o[1]"}
+        }
+    }
+}

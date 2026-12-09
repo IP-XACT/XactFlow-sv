@@ -102,6 +102,10 @@ IP-XACT's own expression model treats them.
   whose value references that `parameterId`, so a design override reaches the HDL module.
   The `moduleParameter`'s `dataType` is the SV type as written (`int`, `logic [7:0]`,
   `type` for a type parameter, ...), and unpacked dimensions become `arrays` on both.
+  A `localparam` of the parameter port list gives a component `parameter` too, with its
+  `parameterId` and value, so a port width using it (`[ENC_WIDTH-1:0]`) can refer to it, but
+  with `resolve="immediate"` and no `moduleParameter`: a design cannot override it, as an
+  instance cannot override a localparam.
 - **Ports**:
   - a vector or scalar port is a `wire` port, its packed dimensions giving the `vectors`.
     Built-in integer types get their width, e.g. `int` gives `[31:0]`;
@@ -159,7 +163,18 @@ A small JSON file supplies what can't be inferred from the SV source alone:
   naming a genuine SV `interface`-typed port that already groups its own signals. A `ports`
   value can be a plain port name or a dotted `port.field` reference into a struct-typed port
   (e.g. `bus_req_i.paddr`), whose fields are checked against the struct when its typedef is
-  resolved. For a `ports` mapping, the abstraction definition is derived by
+  resolved. Either can end with one bit selection, `[left:right]` or `[bit]`, to map the
+  logical port onto those bits only: `host_addr_i[63:32]`, `host_req_i[1]` or
+  `bus_req_i.paddr[7:0]`. It is written as a `partSelect`, so several bus interfaces can share
+  one vector port, as an interconnect's do. The bounds are IP-XACT expressions, e.g.
+  `[2*W-1:W]`. When they and the port's (or field's) dimension are plain numbers, they are
+  checked to lie within it and go the same way. A selection needs a vector with one packed
+  dimension: a single bit, a struct, an unpacked array or an indexed part-select (`[i+:8]`)
+  raises an error. A logical port name can end with a range the same way, written as the
+  port map's logical `range`, to map only those bits of the logical port:
+  `"PADDR[10:0]": "s_apb_paddr_i"` maps the low 11 bits of a 32-bit address onto an 11-bit
+  port, and `"DATA[7:0]"` and `"DATA[15:8]"` can map two halves onto different ports. For a
+  `ports` mapping, the abstraction definition is derived by
   convention as `<bus-def-name>_rtl` at the same vendor/library/version as `bus`. Every
   `interface`-typed port in the module must be described this way; there is no fallback guess
   for its bus VLNV or mode.
@@ -167,8 +182,8 @@ A small JSON file supplies what can't be inferred from the SV source alone:
 
   | mode | also accepted | extra keys |
   |---|---|---|
-  | `initiator` | `master` | |
-  | `target` | `slave` | `memoryMap` (optional) |
+  | `initiator` | `master` | `addressSpace`, `baseAddress` (optional) |
+  | `target` | `slave` | `memoryMap` or `transparentBridges` (optional) |
   | `system` | | `group` (required) |
   | `mirroredInitiator` | `mirroredMaster` | |
   | `mirroredTarget` | `mirroredSlave` | |
@@ -179,15 +194,67 @@ A small JSON file supplies what can't be inferred from the SV source alone:
   the interface the monitor watches, any mode but `monitor`.
 - `memoryMap` names the memory map a target interface gives access to. When the component has
   exactly one target interface and one memory map, that target references it by default.
+- `transparentBridges`, `addressSpace` and `baseAddress` describe an interconnect's address
+  map, see [Address map](#address-map).
 - `registerFile` is a path (absolute, or relative to the metadata file) to a SystemRDL file
   describing the component's register map. It is compiled with `systemrdl-compiler`, its
   last-defined `addrmap` being the top, and becomes the component's `memory_maps`, see
   [Register maps](#register-maps). Its memory map is named `<addrmap name>_mmap`.
 - `clocks` lists the clock ports, and `resets` maps each reset port to its active level,
   `low` or `high`. Both are optional, see [Clocks and resets](#clocks-and-resets).
+- `addressSpaces`, `parameters` and `parameterValues` are optional, see
+  [Address map](#address-map).
 
 Any other key, at the top level or in a `busInterfaces` entry, raises a `ValueError`, so a
 misspelled key is not silently ignored.
+
+### Address map
+
+An interconnect, or any component that passes accesses on to other buses, describes where each
+of them goes as IEEE 1685-2022 does: a target interface that is a transparent bridge to some
+initiator interfaces of the component (6.7.6.2), each initiator mapping to an address space at a
+base address. A tool working out the system's address map, an RTL generator writing the
+interconnect's address table for example, reads it from there. Each window's base and size are
+usually parameters of the component, set for each instance by the design, and the module's own
+address table an expression of them:
+
+```json
+{
+    "vendor": "Vendor",
+    "library": "Library",
+    "parameters": {"DEVICE0_BASE": "32'h0", "DEVICE0_SIZE": "32'h1", "DEVICE1_BASE": "32'h0", "DEVICE1_SIZE": "32'h1"},
+    "parameterValues": {"ADDR_TABLE": "{DEVICE0_BASE, DEVICE0_BASE + DEVICE0_SIZE, DEVICE1_BASE, DEVICE1_BASE + DEVICE1_SIZE}"},
+    "addressSpaces": {
+        "device0_space": {"range": "DEVICE0_SIZE", "width": 32},
+        "device1_space": {"range": "DEVICE1_SIZE", "width": 32}
+    },
+    "busInterfaces": {
+        "host": {"bus": "Vendor:Library:obi:1.0", "mode": "target", "ports": {"ADDR": "host_addr_i"},
+                 "transparentBridges": ["device0", "device1"]},
+        "device0": {"bus": "Vendor:Library:obi:1.0", "mode": "initiator", "ports": {"ADDR": "device_addr_o[31:0]"},
+                    "addressSpace": "device0_space", "baseAddress": "DEVICE0_BASE"},
+        "device1": {"bus": "Vendor:Library:obi:1.0", "mode": "initiator", "ports": {"ADDR": "device_addr_o[63:32]"},
+                    "addressSpace": "device1_space", "baseAddress": "DEVICE1_BASE"}
+    }
+}
+```
+
+- `transparentBridges`, on a target interface, lists the initiator interfaces of the component
+  it is a transparent bridge to, one `transparentBridge` each. Each must be an initiator
+  interface (SCR 3.6), listed once. A target is a bridge or gives access to a memory map, not
+  both, as the schema allows only one of them.
+- `addressSpace`, on an initiator interface, names the address space it maps to, an
+  `addressSpaces` entry, and `baseAddress`, optional, is its offset in that space.
+- `addressSpaces` maps each address space name to its `range` and `width`, both required, and
+  its `addressUnitBits`, optional (8 when absent).
+- `parameters` adds component parameters the module does not have, overridable by a design
+  (`resolve="user"`, with a `parameterId`), but no `moduleParameter`, as the module has no such
+  parameter to pass them to. A name the module already uses raises an error.
+- `parameterValues` gives a parameter of the module another default value. A name that is not
+  a parameter of the module, or that is a `localparam`, raises an error, so a misspelled name
+  is reported instead of giving a parameter nothing reads.
+
+Values are IP-XACT expressions, written as strings or JSON numbers.
 
 ### Clocks and resets
 
@@ -343,7 +410,10 @@ available from Python, not from the metadata file or the CLI.
 - **A parameter without a default value is not supported** (`parameter int N` or
   `parameter type T` with no `= ...`), as there is no value to give the component parameter.
   Parameters are read from the parameter port list (`#(...)`), or from the module body when
-  the module has none, `localparam`s being skipped, per the SystemVerilog LRM.
+  the module has none, per the SystemVerilog LRM. Only the parameter port list's
+  `localparam`s are kept, as non-overridable parameters (see
+  [Generated component](#generated-component)): one of the module body cannot be used in a
+  port width.
 - **A `registerFile` defining an `addrmap` that is never used under the chosen top-level
   `addrmap` is rejected**, rather than silently ignored as SystemRDL itself would. A reusable
   sub-block `addrmap` instantiated under a real top is unaffected, and so is an unused

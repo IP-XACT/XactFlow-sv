@@ -391,3 +391,135 @@ def test_build_bus_interface_checks_the_entry_keys(iface, match):
     # Called on its own, without validate_bus_interfaces first.
     with pytest.raises(ValueError, match=match):
         build_bus_interface("bus", {"bus": "V:L:apb4:1.0", "ports": {"PSEL": "psel"}, **iface})
+
+
+def _selected(left, right):
+    return ipxact.PartSelect(range=ipxact.Range(left=ipxact.Expression(left), right=ipxact.Expression(right)))
+
+
+def test_selected_bits_bus_interface_mapping():
+    component = _import(
+        FIXTURES / "sliced_ports" / "sliced_ports.sv",
+        metadata=str(FIXTURES / "sliced_ports" / "bus_ipxact.json"),
+    )
+
+    assert [bus_interface.name for bus_interface in component.bus_interfaces] == ["host0", "host1"]
+    assert component.bus_interfaces[1].abstraction_types[0].port_maps == [
+        ipxact.PortMap(logical_port="REQ", physical_port="host_req_i", part_select=_selected("1", "1")),
+        ipxact.PortMap(logical_port="ADDR", physical_port="host_addr_i", part_select=_selected("63", "32")),
+        ipxact.PortMap(logical_port="GNT", physical_port="host_gnt_o", part_select=_selected("1", "1")),
+    ]
+    assert component.bus_interfaces[0].abstraction_types[0].port_maps[1] == ipxact.PortMap(
+        logical_port="ADDR", physical_port="host_addr_i", part_select=_selected("31", "0")
+    )
+
+
+def _import_sliced(tmp_path, ports):
+    metadata = {
+        "vendor": "Vendor",
+        "library": "Library",
+        "busInterfaces": {"host": {"bus": "Vendor:Library:obi:1.0", "mode": "target", "ports": ports}},
+    }
+    metadata_path = tmp_path / "meta.json"
+    metadata_path.write_text(json.dumps(metadata))
+    return _import(FIXTURES / "sliced_ports" / "sliced_ports.sv", metadata=str(metadata_path))
+
+
+def test_selection_of_a_struct_field_goes_in_its_sub_port_reference(tmp_path):
+    component = _import_sliced(tmp_path, {"ADDR": "req_i.addr[3:0]"})
+
+    assert component.bus_interfaces[0].abstraction_types[0].port_maps == [
+        ipxact.PortMap(
+            logical_port="ADDR",
+            physical_port="req_i",
+            sub_port_refs=[ipxact.SubPortReference(sub_port_ref="addr", part_select=_selected("3", "0"))],
+        )
+    ]
+
+
+@pytest.mark.parametrize(
+    "physical, left, right",
+    [
+        ("host_data_i[2*W-1:W]", "2*W-1", "W"),  # expressions, kept as written and not checked
+        ("host_addr_i[ 15 : 8 ]", "15", "8"),
+        ("ascending_i[2:5]", "2", "5"),  # a port declared [0:7] is selected the same way round
+        ("ascending_i[3]", "3", "3"),
+    ],
+)
+def test_selection_bounds_are_kept_as_written(tmp_path, physical, left, right):
+    component = _import_sliced(tmp_path, {"DATA": physical})
+
+    assert component.bus_interfaces[0].abstraction_types[0].port_maps[0].part_select == _selected(left, right)
+
+
+@pytest.mark.parametrize(
+    "physical, match",
+    [
+        ("host_addr_i[64:32]", r"'host_addr_i' is \[63:0\], which does not hold \[64:32\]"),
+        ("host_addr_i[32:63]", r"its bounds go the other way: \[63:32\]"),
+        ("ascending_i[5:2]", r"its bounds go the other way: \[2:5\]"),
+        ("host_addr_i[0+:8]", "an indexed part-select, which is not supported"),
+        ("host_addr_i[1:2:3]", r"whose selection is not \[left:right\] or \[bit\]"),
+        ("host_addr_i[]", r"whose selection is not \[left:right\] or \[bit\]"),
+        ("host_addr_i[3:0", "followed by one"),
+        ("host_addr_i[3:0][1]", "followed by one"),
+        ("single_i[0]", "is a single bit: map it whole"),
+        ("array_i[3:0]", "is an unpacked array"),
+        ("packed2_i[3:0]", "has more than one packed dimension"),
+        ("req_i[3:0]", "is a struct or union: map one of its fields instead"),
+        ("req_i.addr[8:0]", r"'req_i.addr' is \[7:0\], which does not hold \[8:0\]"),
+        ("req_i.missing[3:0]", "'missing' is not a field of its struct"),
+        ("does_not_exist[3:0]", "which is not a port of this module"),
+    ],
+)
+def test_invalid_selection_raises(tmp_path, physical, match):
+    with pytest.raises(ValueError, match=match):
+        _import_sliced(tmp_path, {"ADDR": physical})
+
+
+def test_build_bus_interface_checks_the_selection_syntax():
+    # Called on its own, without validate_bus_interfaces first.
+    with pytest.raises(ValueError, match=r"whose selection is not \[left:right\] or \[bit\]"):
+        build_bus_interface("bus", {"bus": "V:L:obi:1.0", "mode": "target", "ports": {"ADDR": "addr_i[1:2:3]"}})
+
+
+def _logical(left, right):
+    return ipxact.Range(left=ipxact.Expression(left), right=ipxact.Expression(right))
+
+
+def test_logical_range_maps_only_those_bits_of_the_logical_port(tmp_path):
+    component = _import_sliced(
+        tmp_path,
+        {"ADDR[10:0]": "host_data_i", "REQ[0]": "single_i", "DATA[7:0]": "host_addr_i[7:0]", "DATA[15:8]": "host_addr_i[47:40]"},
+    )
+
+    assert component.bus_interfaces[0].abstraction_types[0].port_maps == [
+        ipxact.PortMap(logical_port="ADDR", logical_range=_logical("10", "0"), physical_port="host_data_i"),
+        ipxact.PortMap(logical_port="REQ", logical_range=_logical("0", "0"), physical_port="single_i"),
+        ipxact.PortMap(
+            logical_port="DATA", logical_range=_logical("7", "0"), physical_port="host_addr_i", part_select=_selected("7", "0")
+        ),
+        ipxact.PortMap(
+            logical_port="DATA",
+            logical_range=_logical("15", "8"),
+            physical_port="host_addr_i",
+            part_select=_selected("47", "40"),
+        ),
+    ]
+
+
+@pytest.mark.parametrize(
+    "logical, match",
+    [
+        ("ADDR[1:2:3]", r"logical port 'ADDR\[1:2:3\]', whose selection is not \[left:right\] or \[bit\]"),
+        ("ADDR[0+:8]", r"logical port 'ADDR\[0\+:8\]', an indexed part-select, which is not supported"),
+        ("ADDR[3:0", r"which is not a logical port name followed by one \[left:right\] or \[bit\] range"),
+        ("AD DR[3:0]", r"which is not a logical port name followed by one \[left:right\] or \[bit\] range"),
+    ],
+)
+def test_invalid_logical_range_raises(tmp_path, logical, match):
+    with pytest.raises(ValueError, match=match):
+        _import_sliced(tmp_path, {logical: "host_data_i"})
+    with pytest.raises(ValueError, match=match):
+        # Called on its own, without validate_bus_interfaces first.
+        build_bus_interface("bus", {"bus": "V:L:obi:1.0", "mode": "target", "ports": {logical: "addr_i"}})

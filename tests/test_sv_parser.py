@@ -3,6 +3,7 @@ from pathlib import Path
 import pytest
 
 from xactflow_sv.sv_parser import (
+    extract_local_parameters,
     extract_module_name,
     extract_parameters,
     extract_ports,
@@ -265,6 +266,28 @@ def test_body_parameters_are_local_with_a_parameter_port_list(tmp_path):
 
     # With a parameter port list, the SV LRM makes a body 'parameter' a localparam.
     assert [p["name"] for p in params] == ["P"]
+
+
+def _local_parameters(tmp_path, source: str) -> list[dict]:
+    sv_file = tmp_path / "m.sv"
+    sv_file.write_text(source)
+    return extract_local_parameters(find_module(parse_sv(sv_file, [])).get("header", {}))
+
+
+def test_local_parameters_of_the_parameter_port_list(tmp_path):
+    params = _local_parameters(
+        tmp_path,
+        "module m #(\n  parameter int W = 8,\n  localparam int E = W * 2,\n  int F = E + 1,\n"
+        "  parameter int P = 1\n) (input logic clk);\n  localparam int B = 3;\nendmodule\n",
+    )
+
+    # 'F' takes the 'localparam' keyword of the declaration before it. A body localparam cannot
+    # be used in the port list, so it is left out.
+    assert [(p["name"], p["dataType"], p["value"]) for p in params] == [("E", "int", "W*2"), ("F", "int", "E+1")]
+
+
+def test_no_local_parameters_without_a_parameter_port_list(tmp_path):
+    assert _local_parameters(tmp_path, "module m (input logic clk);\n  localparam int L = 1;\nendmodule\n") == []
 
 
 @pytest.mark.parametrize("declaration", ["parameter int N", "parameter type T"])

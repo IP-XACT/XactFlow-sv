@@ -356,6 +356,27 @@ def test_array_parameter_has_arrays_on_both_parameters(tmp_path):
     assert component.model.component_instantiations[0].module_parameters[0].arrays == arrays
 
 
+def test_local_parameter_used_in_a_port_width_is_an_immediate_parameter(tmp_path):
+    sv_file = tmp_path / "m.sv"
+    sv_file.write_text(
+        "module m #(\n  parameter int W = 8,\n  localparam int E = W * 2\n) (\n"
+        "  output logic [E-1:0] y\n);\nendmodule\n"
+    )
+    metadata = tmp_path / "m_ipxact.json"
+    metadata.write_text('{"vendor": "Vendor", "library": "Library"}')
+
+    component = _import(sv_file, metadata=str(metadata))
+
+    assert component.parameters == [
+        ipxact.Parameter(name="W", value=ipxact.Expression("8"), resolve="user", parameter_id="W"),
+        ipxact.Parameter(name="E", value=ipxact.Expression("W*2"), resolve="immediate", parameter_id="E"),
+    ]
+    # An instance cannot set a localparam, so it is not a module parameter.
+    assert [p.name for p in component.model.component_instantiations[0].module_parameters] == ["W"]
+    resolve = parameter_resolver(component.parameters)
+    assert evaluate(component.model.ports[0].wire.vectors[0].left, resolve_parameter=resolve) == 15
+
+
 def test_integer_type_port_is_exported_with_its_width(tmp_path):
     sv_file = tmp_path / "m.sv"
     sv_file.write_text("module m (input int a, output byte b);\nendmodule\n")

@@ -37,6 +37,22 @@ def _build_parameters(params: list[dict]) -> list[ipxact.Parameter]:
     ]
 
 
+def _build_local_parameters(params: list[dict]) -> list[ipxact.Parameter]:
+    """The parameter port list's localparams: parameters a port width can refer to by their
+    parameterId, but which, like a localparam, cannot be overridden (resolve="immediate").
+    They are not module parameters, as an instance cannot set them."""
+    return [
+        ipxact.Parameter(
+            name=p["name"],
+            value=ipxact.Expression(p["value"]),
+            resolve="immediate",
+            parameter_id=p["name"],
+            arrays=_build_arrays(p["arrays"]),
+        )
+        for p in params
+    ]
+
+
 def _build_vectors(dims: list[tuple[str, str]]) -> list[ipxact.Vector]:
     return [ipxact.Vector(left=ipxact.Expression(left), right=ipxact.Expression(right)) for left, right in dims]
 
@@ -153,7 +169,13 @@ def build_component(
     bus_interfaces: Optional[list[ipxact.BusInterface]] = None,
     memory_maps: Optional[list[ipxact.MemoryMap]] = None,
     qualifiers: Optional[dict[str, ipxact.Qualifier]] = None,
+    local_params: Optional[list[dict]] = None,
+    extra_params: Optional[list[dict]] = None,
+    address_spaces: Optional[list[ipxact.AddressSpace]] = None,
 ) -> ipxact.Component:
+    """`params` are the module's overridable parameters, each a component parameter and a
+    module parameter; `local_params` its parameter port list's localparams, and `extra_params`
+    the metadata file's new parameters, both component parameters only."""
     instantiation_name = f"{module_name}_rtl"
 
     model = ipxact.Model(
@@ -179,7 +201,12 @@ def build_component(
         vlnv=ipxact.VLNV(vendor, library, module_name, version),
         bus_interfaces=list(bus_interfaces or []),
         memory_maps=list(memory_maps or []),
+        address_spaces=list(address_spaces or []),
         model=model,
         reset_types=_reset_types(memory_maps or []),
-        parameters=_build_parameters(params),
+        parameters=(
+            _build_parameters(params)
+            + _build_local_parameters(local_params or [])
+            + _build_parameters(extra_params or [])
+        ),
     )
