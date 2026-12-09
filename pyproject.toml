@@ -18,7 +18,7 @@ dependencies = [
     "xactflow-component>=0.2.1",
     "ipxact-compiler>=0.2.0",
     "pyslang>=11.0.0",
-    "systemrdl-compiler>=1.32.2",
+    "systemrdl-compiler>=1.32.1",
 ]
 keywords = [
     "IP-XACT", "IEEE 1685", "XML", "Compiler",
