@@ -24,12 +24,12 @@ def _build_module_parameters(params: list[dict]) -> list[ipxact.ModuleParameter]
     ]
 
 
-def _build_parameters(params: list[dict]) -> list[ipxact.Parameter]:
+def _build_parameters(params: list[dict], resolve: str) -> list[ipxact.Parameter]:
     return [
         ipxact.Parameter(
             name=p["name"],
             value=ipxact.Expression(p["value"]),
-            resolve="user",
+            resolve=resolve,
             parameter_id=p["name"],
             arrays=_build_arrays(p["arrays"]),
         )
@@ -153,7 +153,11 @@ def build_component(
     bus_interfaces: Optional[list[ipxact.BusInterface]] = None,
     memory_maps: Optional[list[ipxact.MemoryMap]] = None,
     qualifiers: Optional[dict[str, ipxact.Qualifier]] = None,
+    local_params: Optional[list[dict]] = None,
 ) -> ipxact.Component:
+    """the localparams used by the expressions become resolve="immediate"
+    parameters, not module parameters: a localparam cannot be overridden at instantiation.
+    """
     instantiation_name = f"{module_name}_rtl"
 
     model = ipxact.Model(
@@ -181,5 +185,5 @@ def build_component(
         memory_maps=list(memory_maps or []),
         model=model,
         reset_types=_reset_types(memory_maps or []),
-        parameters=_build_parameters(params),
+        parameters=_build_parameters(params, "user") + _build_parameters(local_params or [], "immediate"),
     )

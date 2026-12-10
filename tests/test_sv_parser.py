@@ -3,12 +3,14 @@ from pathlib import Path
 import pytest
 
 from xactflow_sv.sv_parser import (
+    extract_local_parameters,
     extract_module_name,
     extract_parameters,
     extract_ports,
     find_module,
     parse_sv,
     resolve_port_types,
+    used_local_parameters,
 )
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -265,6 +267,34 @@ def test_body_parameters_are_local_with_a_parameter_port_list(tmp_path):
 
     # With a parameter port list, the SV LRM makes a body 'parameter' a localparam.
     assert [p["name"] for p in params] == ["P"]
+
+
+def test_extract_local_parameters(tmp_path):
+    sv_file = tmp_path / "m.sv"
+    sv_file.write_text(
+        "module m #(\n"
+        "  parameter int P = 1,\n"
+        "  localparam int L = P + 1,\n"
+        "  int A = 5,\n"
+        "  localparam type T = logic\n"
+        ") (input logic clk);\n"
+        "  localparam int BODY = 2;\n"
+        "endmodule\n"
+    )
+    module_node = find_module(parse_sv(sv_file, []))
+
+    # 'A' is local (see above), the type localparam and the body ones are left out.
+    local_params = extract_local_parameters(module_node.get("header", {}), module_node.get("members", []))
+    assert [(p["name"], p["value"]) for p in local_params] == [("L", "P+1"), ("A", "5")]
+
+
+def test_used_local_parameters_skips_names_that_are_not_references():
+    local_params = [{"name": n, "value": "1", "arrays": []} for n in ("hFF", "clog2", "W", "pkg", "X")]
+    ports = [{"packed_dims": [("8'hFF + $clog2(4) + pkg::W", "0")], "unpacked_dims": []}]
+
+    assert used_local_parameters(local_params, [], ports) == []
+    ports[0]["unpacked_dims"] = [("X", "0")]
+    assert [p["name"] for p in used_local_parameters(local_params, [], ports)] == ["X"]
 
 
 @pytest.mark.parametrize("declaration", ["parameter int N", "parameter type T"])

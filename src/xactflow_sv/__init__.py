@@ -1,4 +1,4 @@
-__version__ = "0.4.3"
+__version__ = "0.4.4"
 
 import json
 from pathlib import Path
@@ -10,12 +10,14 @@ from .component_builder import build_component
 from .qualifiers import find_qualifiers
 from .register_map import build_memory_maps
 from .sv_parser import (
+    extract_local_parameters,
     extract_module_name,
     extract_parameters,
     extract_ports,
     find_module,
     parse_sv,
     resolve_port_types,
+    used_local_parameters,
 )
 
 # Accepted top-level keys of the metadata file.
@@ -144,6 +146,9 @@ class SVImporter(Importer):
         params = extract_parameters(header, module_node.get("members", []))
         port_types = resolve_port_types(source_path, module_name, defines, include_dirs, package_files)
         ports = extract_ports(header, port_types)
+        local_params = used_local_parameters(
+            extract_local_parameters(header, module_node.get("members", [])), params, ports
+        )
 
         register_file = metadata.get("registerFile")
         if register_file is not None and not (isinstance(register_file, str) and register_file):
@@ -162,7 +167,16 @@ class SVImporter(Importer):
         qualifiers = find_qualifiers(ports, metadata.get("clocks"), metadata.get("resets"))
 
         component = build_component(
-            module_name, vendor, library_name, version, params, ports, bus_interfaces, memory_maps, qualifiers
+            module_name,
+            vendor,
+            library_name,
+            version,
+            params,
+            ports,
+            bus_interfaces,
+            memory_maps,
+            qualifiers,
+            local_params,
         )
         library.add(component, source_path, replace=True, target=True)
 

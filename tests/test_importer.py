@@ -356,6 +356,78 @@ def test_array_parameter_has_arrays_on_both_parameters(tmp_path):
     assert component.model.component_instantiations[0].module_parameters[0].arrays == arrays
 
 
+_LOCALPARAM_PORT_MODULE = """\
+module core #(
+    parameter int N_SOURCE = 16,
+    parameter int N_TARGET = 1,
+    localparam int SRCW = $clog2(N_SOURCE)
+) (
+    output logic [N_TARGET*(SRCW-1):0] irq_id_o
+);
+endmodule
+"""
+
+
+def test_localparam_used_by_a_port_range_is_an_immediate_parameter(tmp_path):
+    sv_file = tmp_path / "core.sv"
+    sv_file.write_text(_LOCALPARAM_PORT_MODULE)
+    metadata = tmp_path / "core_ipxact.json"
+    metadata.write_text('{"vendor": "Vendor", "library": "Library"}')
+
+    component = _import(sv_file, metadata=str(metadata))
+
+    srcw = ipxact.Parameter(
+        name="SRCW", value=ipxact.Expression("$clog2(N_SOURCE)"), resolve="immediate", parameter_id="SRCW"
+    )
+    assert component.parameters[2:] == [srcw]
+    # A localparam cannot be overridden at instantiation.
+    module_params = component.model.component_instantiations[0].module_parameters
+    assert [p.name for p in module_params] == ["N_SOURCE", "N_TARGET"]
+
+    resolve = parameter_resolver(component.parameters)
+    (vector,) = component.model.ports[0].wire.vectors
+    width = evaluate(vector.left, resolve_parameter=resolve) - evaluate(vector.right, resolve_parameter=resolve) + 1
+    assert width == 4
+
+
+def test_only_used_localparams_are_parameters_through_other_localparams(tmp_path):
+    sv_file = tmp_path / "m.sv"
+    sv_file.write_text(
+        "module m #(\n"
+        "  parameter int N = 16,\n"
+        "  localparam int A = $clog2(N),\n"
+        "  localparam int B = A + 1,\n"
+        "  localparam int UNUSED = 3,\n"
+        "  localparam int C = 2\n"
+        ") (output logic [B-1:0] o, input logic [7:0] i [C]);\nendmodule\n"
+    )
+    metadata = tmp_path / "m_ipxact.json"
+    metadata.write_text('{"vendor": "Vendor", "library": "Library"}')
+
+    component = _import(sv_file, metadata=str(metadata))
+
+    assert [(p.name, p.resolve) for p in component.parameters] == [
+        ("N", "user"),
+        ("A", "immediate"),
+        ("B", "immediate"),
+        ("C", "immediate"),
+    ]
+
+
+def test_body_localparam_used_by_a_body_parameter_is_a_parameter(tmp_path):
+    sv_file = tmp_path / "m.sv"
+    sv_file.write_text(
+        "module m (input logic clk);\n  localparam int L = 4;\n  parameter int P = L * 2;\nendmodule\n"
+    )
+    metadata = tmp_path / "m_ipxact.json"
+    metadata.write_text('{"vendor": "Vendor", "library": "Library"}')
+
+    component = _import(sv_file, metadata=str(metadata))
+
+    assert [(p.name, p.resolve) for p in component.parameters] == [("P", "user"), ("L", "immediate")]
+    assert evaluate(component.parameters[0].value, resolve_parameter=parameter_resolver(component.parameters)) == 8
+
+
 def test_integer_type_port_is_exported_with_its_width(tmp_path):
     sv_file = tmp_path / "m.sv"
     sv_file.write_text("module m (input int a, output byte b);\nendmodule\n")

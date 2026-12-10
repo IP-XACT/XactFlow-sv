@@ -314,16 +314,15 @@ def extract_module_name(header: dict) -> str:
     return _text(header.get("name", {}))
 
 
-def extract_parameters(header: dict, members: Optional[list[dict]] = None) -> list[dict]:
-    """Return the module's overridable parameters, as dicts: name, dataType, value, arrays.
+def _parameter_declarations(header: dict, members: Optional[list[dict]]) -> list[tuple[dict, bool]]:
+    """Return the module's parameter declarations, as (declaration, is_local) pairs.
 
     Following the SV LRM:
     - If the module has a parameter port list (`#(...)`), only that list is read. A
       declaration without a keyword takes the keyword of the one before it, and the first
-      one defaults to 'parameter'. Body parameters are then local, so they are ignored.
-    - Otherwise, the 'parameter' declarations of the module body (`members`) are read.
-
-    'localparam' declarations are always skipped.
+      one defaults to 'parameter'. Body parameters are then local, and cannot be used by the
+      header (they are declared after it), so they are ignored.
+    - Otherwise, the declarations of the module body (`members`) are read.
     """
     params_node = header.get("parameters")
     if params_node:
@@ -336,27 +335,81 @@ def extract_parameters(header: dict, members: Optional[list[dict]] = None) -> li
     result = []
     keyword = "ParameterKeyword"  # a first declaration without a keyword is a parameter
     for decl in declarations:
-        kind = decl.get("kind")
-        if kind not in ("ParameterDeclaration", "TypeParameterDeclaration"):
+        if decl.get("kind") not in ("ParameterDeclaration", "TypeParameterDeclaration"):
             continue
-
         keyword = decl.get("keyword", {}).get("kind") or keyword
-        if keyword == "LocalParamKeyword":
-            continue
-
-        if kind == "TypeParameterDeclaration":
-            for ta in decl.get("declarators", []):
-                if ta.get("kind") != "TypeAssignment":
-                    continue
-                result.append(_parameter(ta, "type", arrays=[]))
-        else:
-            dtype = _type_text(decl.get("type"))
-            for d in decl.get("declarators", []):
-                if d.get("kind") != "Declarator":
-                    continue
-                result.append(_parameter(d, dtype, arrays=_extract_dims(d, allow_size_shorthand=True)))
-
+        result.append((decl, keyword == "LocalParamKeyword"))
     return result
+
+
+def _declared_parameters(decl: dict) -> list[dict]:
+    if decl.get("kind") == "TypeParameterDeclaration":
+        return [
+            _parameter(ta, "type", arrays=[]) for ta in decl.get("declarators", []) if ta.get("kind") == "TypeAssignment"
+        ]
+    dtype = _type_text(decl.get("type"))
+    return [
+        _parameter(d, dtype, arrays=_extract_dims(d, allow_size_shorthand=True))
+        for d in decl.get("declarators", [])
+        if d.get("kind") == "Declarator"
+    ]
+
+
+def extract_parameters(header: dict, members: Optional[list[dict]] = None) -> list[dict]:
+    """Return the module's overridable parameters, as dicts: name, dataType, value, arrays.
+
+    See _parameter_declarations() for which declarations are read. 'localparam' declarations
+    are skipped, see extract_local_parameters().
+    """
+    return [
+        p
+        for decl, is_local in _parameter_declarations(header, members)
+        if not is_local
+        for p in _declared_parameters(decl)
+    ]
+
+
+def extract_local_parameters(header: dict, members: Optional[list[dict]] = None) -> list[dict]:
+    """Return the module's 'localparam' value parameters, as extract_parameters() does.
+
+    A 'localparam type' is skipped: it cannot be the value of an IP-XACT parameter.
+    """
+    return [
+        p
+        for decl, is_local in _parameter_declarations(header, members)
+        if is_local and decl.get("kind") == "ParameterDeclaration"
+        for p in _declared_parameters(decl)
+    ]
+
+
+# An identifier of an expression: not a system function ($clog2), not the base or digits of a
+# based literal (8'hFF), not a member of a hierarchical or package name.
+_IDENTIFIER = re.compile(r"(?<![\w$'.:])[A-Za-z_]\w*(?![\w$]|\s*::)")
+
+
+def used_local_parameters(local_params: list[dict], params: list[dict], ports: list[dict]) -> list[dict]:
+    """Return the `local_params` used by the parameter values and port dimensions, directly or
+    through another local parameter, in their declaration order.
+
+    The component has to declare them: an IP-XACT expression may only reference the
+    parameterIds of its own document (SCR 5.18).
+    """
+    by_name = {p["name"]: p for p in local_params}
+
+    def expressions(item: dict) -> list[str]:
+        dims = item.get("arrays", []) + item.get("packed_dims", []) + item.get("unpacked_dims", [])
+        texts = [item["value"]] if "value" in item else []
+        texts += [bound for dim in dims for bound in dim]
+        return texts + [text for sub_port in item.get("sub_ports", []) for text in expressions(sub_port)]
+
+    used: set[str] = set()
+    pending = [text for item in params + ports for text in expressions(item)]
+    while pending:
+        for name in _IDENTIFIER.findall(pending.pop()):
+            if name in by_name and name not in used:
+                used.add(name)
+                pending.extend(expressions(by_name[name]))
+    return [p for p in local_params if p["name"] in used]
 
 
 def _parameter(declarator: dict, data_type: str, arrays: list[tuple[str, str]]) -> dict:
