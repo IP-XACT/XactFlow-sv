@@ -347,7 +347,7 @@ def _declared_parameters(decl: dict) -> list[dict]:
         return [
             _parameter(ta, "type", arrays=[]) for ta in decl.get("declarators", []) if ta.get("kind") == "TypeAssignment"
         ]
-    dtype = _type_text(decl.get("type"))
+    dtype = _type_text(decl.get("type", {}))
     return [
         _parameter(d, dtype, arrays=_extract_dims(d, allow_size_shorthand=True))
         for d in decl.get("declarators", [])
